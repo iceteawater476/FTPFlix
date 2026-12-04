@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FTPFlix</title>
+<style>
+:root{--bg:#0b0b0f;--card:#16161d;--fg:#eee;--mut:#8a8a99;--acc:#e50914}
+@media(prefers-color-scheme:light){:root{--bg:#f4f4f7;--card:#fff;--fg:#111;--mut:#667}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--bg);padding:12px 16px;border-bottom:1px solid #8883}
+h1{margin:0 0 10px;font-size:22px;color:var(--acc);letter-spacing:1px}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+input,button,select{font:inherit;padding:10px 12px;border-radius:8px;border:1px solid #8885;background:var(--card);color:var(--fg)}
+input{flex:1;min-width:180px}button{cursor:pointer;background:var(--acc);border:0;color:#fff;font-weight:600}
+button.g{background:var(--card);color:var(--fg);border:1px solid #8885}
+#st{color:var(--mut);font-size:13px;min-height:18px}
+#grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:12px;padding:16px}
+.c{background:var(--card);border-radius:10px;overflow:hidden;cursor:pointer;transition:transform .15s}
+.c:hover{transform:translateY(-3px)}
+.p{height:90px;display:flex;align-items:center;justify-content:center;font-size:38px;font-weight:800;color:#fff8}
+.t{padding:8px 10px}.t b{display:block;font-size:13px;line-height:1.3;word-break:break-word;max-height:52px;overflow:hidden}
+.t small{color:var(--mut);font-size:11px;display:block;margin-top:4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pl{position:fixed;inset:0;background:#000e;z-index:9;display:none;flex-direction:column;padding:12px;gap:8px}
+#pl video{flex:1;min-height:0;width:100%;background:#000;border-radius:8px}
+#pt{color:#fff;font-weight:600;word-break:break-word}#pe{color:#ffb4b4;font-size:13px}
+.empty{padding:40px;text-align:center;color:var(--mut)}
+</style></head><body>
+<header>
+<h1>FTPFLIX</h1>
+<div class="row">
+<input id="url" placeholder="ftp://user:pass@host/Movies/  or  http://172.16.50.7/" autocomplete="off">
+<button id="scan">Scan</button>
+<select id="saved" title="Saved sources"><option value="">Saved…</option></select>
+</div>
+<div class="row"><input id="q" placeholder="Search movies & shows ( / )" autocomplete="off">
+<select id="sort"><option value="n">A–Z</option><option value="s">Biggest</option></select></div>
+<div id="st"></div>
+</header>
+<div id="grid"><div class="empty">Paste your FTP link, hit Scan, then search.</div></div>
+<div id="pl"><div id="pt"></div><video id="v" controls></video><div id="pe"></div>
+<div class="row"><button class="g" id="cp">Copy stream link (VLC)</button><button id="cl">Close</button></div></div>
+<script>
+const $=s=>document.querySelector(s), VID=/\.(mp4|mkv|webm|avi|mov|m4v|ts|wmv|flv)$/i;
+let items=[], shown=200, cur='';
+const K=()=>localStorage.getItem('ftpflix-key')||'';
+async function api(u){
+  const r=await fetch('/api/list?url='+encodeURIComponent(u),{headers:{'x-key':K()}});
+  if(r.status===401){const k=prompt('Access key?');if(k===null)throw new Error('Access key required');localStorage.setItem('ftpflix-key',k);return api(u)}
+  return r.json();
+}
+const db=()=>JSON.parse(localStorage.getItem('ftpflix')||'{}'), save=d=>{try{localStorage.setItem('ftpflix',JSON.stringify(d))}catch{}};
+const sz=b=>!b?'':b>1e9?(b/1e9).toFixed(1)+' GB':(b/1e6|0)+' MB';
+const hue=s=>{let h=0;for(const c of s)h=(h*31+c.charCodeAt(0))%360;return h};
+const dec=s=>{try{return decodeURIComponent(s)}catch{return s}};
+function refreshSaved(){const d=db();$('#saved').innerHTML='<option value="">Saved…</option>'+Object.keys(d).map(k=>`<option>${k.replace(/[<&]/g,'')}</option>`).join('')}
+refreshSaved();
+$('#saved').onchange=e=>{const k=e.target.value;if(!k)return;$('#url').value=k;items=db()[k]||[];shown=200;render();$('#st').textContent=items.length+' videos (saved index)'};
+let rt;const lazy=()=>{clearTimeout(rt);rt=setTimeout(render,250)};
+async function scan(){
+  let root=$('#url').value.trim(); if(!root)return; if(!/^(ftp|https?):\/\//.test(root))root='http://'+root;
+  if(!root.endsWith('/'))root+='/';
+  items=[];let q=[[root,0]],active=0,dirs=0,err='';
+  $('#scan').disabled=true;
+  await new Promise(done=>{const pump=()=>{
+    while(active<4&&q.length){const [u,d]=q.shift();active++;
+      api(u).then(l=>{
+        if(l.error)throw new Error(l.error);dirs++;
+        for(const e of l){ if(e.isDir){if(d<8)q.push([e.url,d+1])} else if(VID.test(e.name))items.push({n:e.name,u:e.url,s:e.size||0,d:dec(new URL(u).pathname)}) }
+      }).catch(e=>{err=e.message}).finally(()=>{active--;
+        $('#st').textContent=`Scanning… ${dirs} folders, ${items.length} videos, ${q.length} queued`;lazy();pump()});
+    }
+    if(!active&&!q.length)done()};pump()});
+  $('#scan').disabled=false;
+  if(!dirs){$('#st').textContent='Failed: '+err;return}
+  $('#st').textContent=`Done: ${items.length} videos in ${dirs} folders`+(err?` (some errors: ${err})`:'');
+  const d=db();d[root]=items;save(d);refreshSaved();render();
+}
+function render(){
+  const toks=$('#q').value.toLowerCase().split(/\s+/).filter(Boolean);
+  let r=items.filter(i=>{const h=(i.n+' '+i.d).toLowerCase();return toks.every(t=>h.includes(t))});
+  r.sort($('#sort').value==='s'?(a,b)=>b.s-a.s:(a,b)=>a.n.localeCompare(b.n));
+  const g=$('#grid');
+  if(!r.length){g.innerHTML='<div class="empty">'+(items.length?'No matches':'Nothing yet')+'</div>';return}
+  g.innerHTML=r.slice(0,shown).map((i,k)=>{
+    const t=i.n.replace(VID,'').replace(/[._]+/g,' ').trim(), y=(t.match(/\b(19|20)\d\d\b/)||[''])[0];
+    const e=(i.n.match(/\.(\w+)$/)||[,''])[1].toUpperCase();
+    return `<div class="c" data-u="${encodeURIComponent(i.u)}" data-t="${encodeURIComponent(t)}"><div class="p" style="background:hsl(${hue(i.n)},45%,32%)">${t[0]||'?'}</div><div class="t"><b>${t.replace(/[<&]/g,'')}</b><small>${e} ${y} ${sz(i.s)}</small><small>${i.d.replace(/[<&]/g,'')}</small></div></div>`}).join('')
+   +(r.length>shown?`<div class="empty" style="grid-column:1/-1"><button class="g" onclick="shown+=200;render()">Show more (${r.length-shown})</button></div>`:'');
+}
+$('#grid').onclick=e=>{const c=e.target.closest('.c');if(c)play(decodeURIComponent(c.dataset.u),decodeURIComponent(c.dataset.t))};
+function play(u,t){
+  cur=location.origin+'/api/stream?url='+encodeURIComponent(u)+(K()?'&k='+encodeURIComponent(K()):'');
+  const v=$('#v');$('#pt').textContent=t;$('#pe').textContent='';$('#pl').style.display='flex';
+  v.src=cur;const pos=+localStorage.getItem('pos:'+u)||0;
+  v.onloadedmetadata=()=>{if(pos>5&&pos<v.duration-30)v.currentTime=pos};
+  v.ontimeupdate=()=>{if(v.currentTime>5&&((v.currentTime|0)%5==0))localStorage.setItem('pos:'+u,v.currentTime)};
+  v.onerror=()=>$('#pe').textContent='Browser can’t decode this file (MKV/AVI/HEVC/AC3 often fail). Use “Copy stream link” and open it in VLC.';
+  v.play().catch(()=>{});
+}
+function close_(){const v=$('#v');v.pause();v.removeAttribute('src');v.load();$('#pl').style.display='none'}
+$('#cl').onclick=close_;
+$('#cp').onclick=()=>navigator.clipboard.writeText(cur).then(()=>$('#cp').textContent='Copied ✓');
+$('#scan').onclick=scan;$('#url').onkeydown=e=>e.key==='Enter'&&scan();
+$('#q').oninput=()=>{shown=200;render()};$('#sort').onchange=render;
+addEventListener('keydown',e=>{if(e.key==='Escape')close_();if(e.key==='/'&&document.activeElement.tagName!=='INPUT'){e.preventDefault();$('#q').focus()}});
+</script></body></html>
